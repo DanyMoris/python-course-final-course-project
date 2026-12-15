@@ -56,7 +56,7 @@ class GoldenSignalsWindow:
             response_time = data.get("response_time")
             if isinstance(response_time, (int, float)) and response_time >= 0:
                 self.latencies_ms.append(float(response_time))
-        elif event == "error":
+        elif record.get("severity") in {"error", "fatal"} or event == "error":
             self.error_log_events += 1
 
     def snapshot(

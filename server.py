@@ -2,17 +2,23 @@
 
 import asyncio
 from collections import deque
+from contextlib import asynccontextmanager
 from datetime import datetime
 import json
+import logging
 import math
+import os
 from pathlib import Path
 import threading
-from typing import Any
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from sqlalchemy.exc import SQLAlchemyError
+
+from database import Database, parse_timestamp
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -21,6 +27,24 @@ MAX_HISTORY = 240
 MAX_RECENT_LOGS = 30
 MAX_MESSAGE_BYTES = 1_048_576
 SUPPORTED_TYPES = {"server_log", "resource_sample", "golden_signals"}
+SNAPSHOT_INTERVAL_SECONDS = float(
+    os.getenv("SNAPSHOT_INTERVAL_SECONDS", "60")
+)
+RETENTION_CLEANUP_INTERVAL_HOURS = float(
+    os.getenv("RETENTION_CLEANUP_INTERVAL_HOURS", "6")
+)
+if not all(
+    math.isfinite(interval) and interval > 0
+    for interval in (
+        SNAPSHOT_INTERVAL_SECONDS,
+        RETENTION_CLEANUP_INTERVAL_HOURS,
+    )
+):
+    raise ValueError("snapshot and retention intervals must be greater than zero")
+
+logger = logging.getLogger(__name__)
+database: Database | None = None
+last_snapshot_at: datetime | None = None
 
 
 class DashboardStore:
@@ -47,6 +71,7 @@ class DashboardStore:
             raise ValueError("unsupported message type")
         if not isinstance(message.get("observed_at"), str):
             raise ValueError("observed_at must be a string")
+        parse_timestamp(message["observed_at"])
 
         if message_type == "golden_signals":
             for section in ("latency", "traffic", "errors", "saturation"):
@@ -76,27 +101,122 @@ class DashboardStore:
         elif message_type == "server_log":
             self.recent_logs.appendleft(message)
 
-    def dashboard(self) -> dict[str, Any]:
+    def dashboard(
+        self, persisted: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        persisted = persisted or {}
+        latest = dict(persisted.get("latest", {}))
+        latest.update(
+            {
+                name: self.latest[name]
+                for name in ("golden_signals", "resource_sample")
+                if name in self.latest
+            }
+        )
+        persisted_history = persisted.get("history", [])
+        persisted_timestamps = {
+            message["observed_at"] for message in persisted_history
+        }
+        history = sorted(
+            [
+                *persisted_history,
+                *(
+                    message
+                    for message in self.history
+                    if message["observed_at"] not in persisted_timestamps
+                ),
+            ],
+            key=lambda message: message["observed_at"],
+        )[-MAX_HISTORY:]
+        recent_logs = list(self.recent_logs)
+        if not recent_logs:
+            recent_logs = persisted.get("recent_logs", [])
+        else:
+            seen = {
+                (
+                    message.get("observed_at"),
+                    json.dumps(message.get("record"), sort_keys=True),
+                )
+                for message in recent_logs
+            }
+            recent_logs.extend(
+                message
+                for message in persisted.get("recent_logs", [])
+                if (
+                    message.get("observed_at"),
+                    json.dumps(message.get("record"), sort_keys=True),
+                )
+                not in seen
+            )
+            recent_logs = recent_logs[:MAX_RECENT_LOGS]
         return {
             "status": "connected" if self.active_connections else "disconnected",
             "active_connections": self.active_connections,
             "received_messages": self.received_messages,
             "invalid_messages": self.invalid_messages,
             "last_received_at": self.last_received_at,
-            "latest": {
-                "golden_signals": self.latest.get("golden_signals"),
-                "resource_sample": self.latest.get("resource_sample"),
-            },
-            "history": list(self.history),
-            "recent_logs": list(self.recent_logs),
+            "latest": latest,
+            "history": history,
+            "recent_logs": recent_logs,
         }
 
 
 store = DashboardStore()
+
+
+async def _retention_worker(db: Database) -> None:
+    while True:
+        await asyncio.sleep(RETENTION_CLEANUP_INTERVAL_HOURS * 3600)
+        try:
+            await asyncio.to_thread(db.cleanup_expired)
+        except SQLAlchemyError:
+            logger.exception("PostgreSQL telemetry retention cleanup failed")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    global database, last_snapshot_at
+    database = Database.from_config_file()
+    try:
+        try:
+            tables = await asyncio.to_thread(database.initialize)
+        except Exception:
+            logger.exception(
+                "PostgreSQL initialization failed for target %s",
+                database.target,
+            )
+            raise
+        logger.info(
+            (
+                "PostgreSQL ready: host=%s port=%s database=%s schema=%s "
+                "config=%s password_configured=%s tables=%s"
+            ),
+            database.target["host"],
+            database.target["port"],
+            database.target["database"],
+            database.target["schema"],
+            database.target["source"],
+            database.target["password_configured"],
+            ", ".join(tables),
+        )
+        await asyncio.to_thread(database.cleanup_expired)
+        last_snapshot_at = await asyncio.to_thread(database.latest_snapshot_at)
+        cleanup_task = asyncio.create_task(_retention_worker(database))
+        try:
+            yield
+        finally:
+            cleanup_task.cancel()
+            await asyncio.gather(cleanup_task, return_exceptions=True)
+    finally:
+        await asyncio.to_thread(database.dispose)
+        database = None
+
+
 app = FastAPI(
     title="Server Observatory",
-    description="Live, in-memory telemetry dashboard for the game server.",
+    description="Live server telemetry dashboard with PostgreSQL history.",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 
@@ -106,21 +226,33 @@ async def dashboard_page() -> FileResponse:
 
 
 @app.get("/api/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+async def health() -> dict[str, Any]:
+    try:
+        db_status = await asyncio.to_thread(_database().health)
+    except SQLAlchemyError as error:
+        logger.exception("PostgreSQL health check failed")
+        raise HTTPException(
+            status_code=503,
+            detail="PostgreSQL health check failed; see dashboard server logs",
+        ) from error
+    return {"status": "ok", "database": db_status}
 
 
 @app.get("/api/dashboard")
 async def dashboard_data() -> dict[str, Any]:
-    return store.dashboard()
+    persisted = await asyncio.to_thread(
+        _database().dashboard_data, MAX_HISTORY, MAX_RECENT_LOGS
+    )
+    return store.dashboard(persisted)
 
 
 @app.get("/api/charts/{signal}.png")
 async def chart_image(signal: str) -> Response:
-    chart_data = list(store.history)
     if signal not in {"latency", "traffic", "errors", "saturation"}:
         raise HTTPException(status_code=404, detail="Unknown signal chart")
 
+    persisted = await asyncio.to_thread(_database().dashboard_data, MAX_HISTORY, 0)
+    chart_data = store.dashboard(persisted)["history"]
     image = await asyncio.to_thread(render_chart, signal, chart_data)
     return Response(
         content=image,
@@ -131,6 +263,7 @@ async def chart_image(signal: str) -> Response:
 
 @app.websocket("/ws/ingest")
 async def ingest(websocket: WebSocket) -> None:
+    global last_snapshot_at
     await websocket.accept()
     store.active_connections += 1
     try:
@@ -145,11 +278,40 @@ async def ingest(websocket: WebSocket) -> None:
             except (json.JSONDecodeError, ValueError, TypeError):
                 store.invalid_messages += 1
                 continue
+
+            db = _database()
+            try:
+                if message["type"] == "server_log":
+                    await asyncio.to_thread(db.save_log, message)
+                elif message["type"] == "golden_signals":
+                    resource_sample = store.latest.get("resource_sample")
+                    observed_at = parse_timestamp(message["observed_at"])
+                    if resource_sample is not None and (
+                        last_snapshot_at is None
+                        or (observed_at - last_snapshot_at).total_seconds()
+                        >= SNAPSHOT_INTERVAL_SECONDS
+                    ):
+                        await asyncio.to_thread(
+                            db.save_snapshot, message, resource_sample
+                        )
+                        last_snapshot_at = observed_at
+            except SQLAlchemyError:
+                logger.exception("Failed to persist incoming telemetry")
+                await websocket.close(
+                    code=1011, reason="Database persistence failed"
+                )
+                return
             store.add(message)
     except WebSocketDisconnect:
         pass
     finally:
         store.active_connections = max(0, store.active_connections - 1)
+
+
+def _database() -> Database:
+    if database is None:
+        raise RuntimeError("PostgreSQL database is not initialized")
+    return database
 
 
 CHART_CONFIG: dict[str, dict[str, Any]] = {

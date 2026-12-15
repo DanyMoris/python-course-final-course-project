@@ -104,7 +104,11 @@ Swap:     2000000000           0  2000000000
         window.record(
             {
                 "type": "server_log",
-                "record": {"message": "error", "data": {"code": 500}},
+                "record": {
+                    "severity": "error",
+                    "message": "network failure",
+                    "data": {"code": 500},
+                },
             }
         )
 
@@ -145,6 +149,28 @@ Swap:     2000000000           0  2000000000
         self.assertIsNone(metrics["latency"]["p95_ms"])
         self.assertIsNone(metrics["errors"]["http_error_rate_percent"])
         self.assertIsNone(metrics["saturation"]["host_memory_used_percent"])
+
+    def test_fatal_severity_is_counted_as_an_error(self):
+        window = GoldenSignalsWindow()
+        window.record(
+            {
+                "type": "server_log",
+                "record": {
+                    "severity": "fatal",
+                    "message": "critical failure",
+                    "data": {},
+                },
+            }
+        )
+        metrics = window.snapshot(
+            {
+                "host": {"memory_bytes": {}},
+                "server_process": None,
+            },
+            0,
+            1,
+        )
+        self.assertEqual(metrics["errors"]["boost_error_log_events"], 1)
 
 
 class WebSocketForwardingTests(unittest.IsolatedAsyncioTestCase):

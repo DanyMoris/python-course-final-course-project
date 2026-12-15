@@ -125,6 +125,10 @@
       .event-time { color: #708099; font-size: 10px; font-variant-numeric: tabular-nums; }
       .event-name { overflow: hidden; color: #cbd5e1; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
       .event-meta { color: var(--muted); font-size: 10px; }
+      .event-severity { margin-right: 7px; color: var(--muted); font-size: 9px; font-weight: 700; text-transform: uppercase; }
+      .event-severity.error, .event-severity.fatal { color: var(--red); }
+      .event-severity.warning { color: var(--orange); }
+      .event-severity.info { color: var(--teal); }
       .empty-state { padding: 22px 18px; color: var(--muted); font-size: 11px; }
       .error-banner { display: none; margin-bottom: 16px; padding: 11px 14px; color: #ffb4c0; background: rgba(255,113,137,.08); border: 1px solid rgba(255,113,137,.2); border-radius: 10px; font-size: 11px; }
       footer { padding: 24px 0 32px; color: #58667c; font-size: 10px; text-align: center; }
@@ -328,11 +332,16 @@
           const name = document.createElement("span");
           name.className = "event-name";
           name.textContent = record.message || log.raw || log.parse_error || "Server log";
+          const severity = document.createElement("span");
+          const level = typeof record.severity === "string" ? record.severity.toLowerCase() : "";
+          severity.className = `event-severity ${level}`;
+          severity.textContent = level;
           const meta = document.createElement("span");
           meta.className = "event-meta";
           if (data.code !== undefined) meta.textContent = `HTTP ${data.code}`;
           else if (data.URI) meta.textContent = String(data.URI);
           else if (log.parse_error) meta.textContent = "INVALID JSON";
+          name.prepend(severity);
           row.append(time, name, meta);
           container.append(row);
         }

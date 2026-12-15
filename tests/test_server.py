@@ -1,5 +1,14 @@
+import asyncio
+from datetime import datetime, timezone
+import json
+import os
+import tempfile
 import unittest
+from unittest.mock import patch
 
+from fastapi import WebSocketDisconnect
+
+import server
 from server import MAX_HISTORY, DashboardStore, render_chart
 
 
@@ -86,6 +95,84 @@ class DashboardStoreTests(unittest.TestCase):
     def test_renders_empty_chart(self):
         image = render_chart("latency", [])
         self.assertTrue(image.startswith(b"\x89PNG\r\n\x1a\n"))
+
+
+class DashboardPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_websocket_ingest_persists_logs_and_periodic_snapshots(self):
+        class FakeWebSocket:
+            def __init__(self, messages):
+                self.messages = iter(messages)
+
+            async def accept(self):
+                pass
+
+            async def receive_text(self):
+                try:
+                    return next(self.messages)
+                except StopIteration:
+                    raise WebSocketDisconnect(code=1000) from None
+
+            async def close(self, code, reason):
+                self.close_code = code
+                self.close_reason = reason
+
+        timestamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        messages = [
+            {
+                "schema_version": 1,
+                "type": "resource_sample",
+                "observed_at": timestamp,
+                "host": {"cpu_percent": 30},
+                "server_process": {"cpu_percent_interval": 12},
+                "errors": {},
+            },
+            golden_signal(
+                timestamp,
+                latency={"p95_ms": 31.5},
+                traffic={"requests_per_second": 8.0},
+                errors={"http_5xx": 1},
+                saturation={"host_cpu_percent": 30},
+            ),
+            {
+                "schema_version": 1,
+                "type": "server_log",
+                "observed_at": timestamp,
+                "record": {"severity": "error", "message": "test failure"},
+            },
+        ]
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = os.path.join(directory, "telemetry.sqlite")
+            with patch.dict(
+                os.environ,
+                {"DATABASE_URL": f"sqlite+pysqlite:///{database_path}"},
+            ):
+                async with server.lifespan(server.app):
+                    websocket = FakeWebSocket(
+                        [json.dumps(message) for message in messages]
+                    )
+                    await server.ingest(websocket)
+                    health = await server.health()
+                    persisted = await asyncio.to_thread(
+                        server._database().dashboard_data, 10, 10
+                    )
+
+        self.assertEqual(len(persisted["history"]), 1)
+        self.assertEqual(health["status"], "ok")
+        self.assertEqual(
+            health["database"]["tables"],
+            {"server_logs": 1, "server_snapshots": 1},
+        )
+        self.assertEqual(
+            persisted["history"][0]["latency"]["p95_ms"], 31.5
+        )
+        self.assertEqual(
+            persisted["latest"]["resource_sample"]["host"]["cpu_percent"], 30
+        )
+        self.assertEqual(
+            persisted["recent_logs"][0]["record"]["severity"], "error"
+        )
+        self.assertEqual(server.store.active_connections, 0)
 
 
 if __name__ == "__main__":

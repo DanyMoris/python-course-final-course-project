@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 server.jsonl
 *.png
+game_state.json
+database_url.txt
