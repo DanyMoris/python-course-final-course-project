@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0b1220">
+    <title>Server Observatory</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1220;
+        --panel: #111b2b;
+        --panel-raised: #142033;
+        --border: rgba(157, 177, 208, .12);
+        --text: #edf2fb;
+        --muted: #8290a7;
+        --teal: #56d6c9;
+        --purple: #a293ff;
+        --orange: #ffb454;
+        --red: #ff7189;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        color: var(--text);
+        background:
+          radial-gradient(ellipse at 82% -10%, rgba(107, 89, 228, .19), transparent 34rem),
+          radial-gradient(ellipse at 0% 40%, rgba(41, 171, 168, .08), transparent 35rem),
+          var(--bg);
+      }
+
+      .shell { width: min(1240px, calc(100% - 48px)); margin: 0 auto; }
+      header {
+        height: 76px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid rgba(157, 177, 208, .1);
+      }
+      .brand { display: flex; align-items: center; gap: 12px; }
+      .brand-mark {
+        width: 36px; height: 36px; display: grid; place-items: center;
+        border: 1px solid rgba(86, 214, 201, .3); border-radius: 11px;
+        color: var(--teal); background: rgba(86, 214, 201, .08);
+      }
+      .brand-name { font-size: 15px; font-weight: 680; letter-spacing: -.025em; }
+      .brand-caption { color: var(--muted); font-size: 11px; margin-top: 3px; }
+      .connection {
+        display: inline-flex; align-items: center; gap: 8px; padding: 8px 11px;
+        color: #a8b5c8; background: rgba(126, 145, 172, .08);
+        border: 1px solid var(--border); border-radius: 999px;
+        font-size: 11px; font-weight: 650; letter-spacing: .03em;
+      }
+      .connection-dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; }
+      .connection.online { color: #86e3d8; background: rgba(86, 214, 201, .08); }
+      .connection.online .connection-dot { background: var(--teal); box-shadow: 0 0 12px rgba(86,214,201,.7); }
+      .connection.waiting { color: #ffc878; }
+      .connection.waiting .connection-dot { background: var(--orange); }
+
+      main { padding: 48px 0 38px; }
+      .intro { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 29px; }
+      .eyebrow {
+        color: var(--teal); font-size: 10px; text-transform: uppercase;
+        letter-spacing: .17em; font-weight: 750; margin-bottom: 13px;
+      }
+      h1 { margin: 0; font-size: clamp(29px, 4vw, 43px); letter-spacing: -.055em; line-height: 1.08; }
+      .intro p { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+      .refresh-label { color: var(--muted); font-size: 11px; white-space: nowrap; padding-bottom: 5px; }
+      .refresh-label span { color: #cbd5e1; }
+
+      .summary {
+        display: grid; grid-template-columns: repeat(4, 1fr); gap: 13px; margin-bottom: 24px;
+      }
+      .summary-item {
+        min-height: 91px; padding: 16px 18px; border: 1px solid var(--border);
+        border-radius: 14px; background: linear-gradient(145deg, rgba(20,32,51,.88), rgba(15,24,39,.88));
+      }
+      .summary-label { color: var(--muted); font-size: 11px; }
+      .summary-value { margin-top: 10px; font-size: 22px; font-weight: 680; letter-spacing: -.04em; }
+      .summary-value small { color: var(--muted); font-size: 11px; font-weight: 500; letter-spacing: 0; }
+
+      .section-heading { display: flex; align-items: center; justify-content: space-between; margin: 30px 0 13px; }
+      .section-heading h2 { margin: 0; font-size: 14px; letter-spacing: -.01em; }
+      .section-heading span { color: var(--muted); font-size: 11px; }
+      .widgets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; }
+      .widget {
+        min-width: 0; overflow: hidden; border: 1px solid var(--border);
+        border-radius: 16px; background: linear-gradient(155deg, rgba(19,30,48,.96), rgba(15,23,37,.96));
+        box-shadow: 0 12px 34px rgba(0,0,0,.12);
+      }
+      .widget-head { display: flex; align-items: center; justify-content: space-between; padding: 17px 18px 0; }
+      .widget-title-wrap { display: flex; align-items: center; gap: 10px; }
+      .widget-icon {
+        width: 31px; height: 31px; display: grid; place-items: center;
+        border-radius: 9px; background: rgba(255,255,255,.045);
+      }
+      .widget h3 { margin: 0; font-size: 13px; font-weight: 670; }
+      .widget-subtitle { color: var(--muted); font-size: 10px; margin-top: 3px; }
+      .signal-tag { color: #93a2b9; font-size: 9px; text-transform: uppercase; letter-spacing: .12em; }
+      .widget-metrics { display: flex; flex-wrap: wrap; gap: 22px; padding: 17px 19px 3px; }
+      .metric { min-width: 72px; }
+      .metric-label { color: var(--muted); font-size: 10px; }
+      .metric-value { margin-top: 5px; font-size: 19px; line-height: 1.1; font-weight: 660; letter-spacing: -.035em; }
+      .metric-value small { color: var(--muted); font-size: 10px; font-weight: 500; letter-spacing: 0; }
+      .chart-wrap { height: 174px; padding: 5px 12px 7px; }
+      .chart-wrap img { display: block; width: 100%; height: 100%; object-fit: contain; }
+      .widget-footer { display: flex; justify-content: space-between; padding: 0 18px 14px; color: #68778e; font-size: 9px; }
+      .accent-teal { color: var(--teal); }
+      .accent-purple { color: var(--purple); }
+      .accent-orange { color: var(--orange); }
+      .accent-red { color: var(--red); }
+
+      .activity {
+        overflow: hidden; border: 1px solid var(--border); border-radius: 15px;
+        background: rgba(16, 25, 41, .83);
+      }
+      .activity-head { display: flex; align-items: center; justify-content: space-between; padding: 15px 18px; border-bottom: 1px solid var(--border); }
+      .activity-head h2 { margin: 0; font-size: 12px; }
+      .activity-head span { color: var(--muted); font-size: 10px; }
+      .event-row { display: grid; grid-template-columns: 90px 1fr auto; align-items: center; gap: 12px; padding: 11px 18px; border-bottom: 1px solid rgba(157,177,208,.07); }
+      .event-row:last-child { border-bottom: 0; }
+      .event-time { color: #708099; font-size: 10px; font-variant-numeric: tabular-nums; }
+      .event-name { overflow: hidden; color: #cbd5e1; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+      .event-meta { color: var(--muted); font-size: 10px; }
+      .empty-state { padding: 22px 18px; color: var(--muted); font-size: 11px; }
+      .error-banner { display: none; margin-bottom: 16px; padding: 11px 14px; color: #ffb4c0; background: rgba(255,113,137,.08); border: 1px solid rgba(255,113,137,.2); border-radius: 10px; font-size: 11px; }
+      footer { padding: 24px 0 32px; color: #58667c; font-size: 10px; text-align: center; }
+
+      @media (max-width: 780px) {
+        .shell { width: min(100% - 30px, 600px); }
+        main { padding-top: 35px; }
+        .intro { align-items: flex-start; flex-direction: column; }
+        .refresh-label { padding: 0; }
+        .summary { grid-template-columns: repeat(2, 1fr); }
+        .widgets { grid-template-columns: 1fr; }
+      }
+      @media (max-width: 430px) {
+        .shell { width: calc(100% - 22px); }
+        .summary-item { padding: 13px; }
+        .widget-metrics { gap: 14px; padding-left: 15px; }
+        .widget-head { padding-left: 15px; padding-right: 15px; }
+        .signal-tag { display: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <header>
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <path d="M3 13h4l2.2-7 4.1 13 2.4-7H21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name">Server Observatory</div>
+            <div class="brand-caption">GAME SERVER · LIVE TELEMETRY</div>
+          </div>
+        </div>
+        <div id="connection" class="connection"><i class="connection-dot"></i><span id="connection-text">Connecting</span></div>
+      </header>
+
+      <main>
+        <section class="intro">
+          <div>
+            <div class="eyebrow">Operational overview</div>
+            <h1>Your server, in focus.</h1>
+            <p>Latency, traffic, errors, and saturation — in one live view.</p>
+          </div>
+          <div class="refresh-label">Last update <span id="updated-at">Waiting for telemetry</span></div>
+        </section>
+
+        <div id="error-banner" class="error-banner" role="status"></div>
+        <section class="summary" aria-label="At a glance">
+          <div class="summary-item"><div class="summary-label">Requests / sec</div><div class="summary-value" id="summary-rps">—</div></div>
+          <div class="summary-item"><div class="summary-label">p95 response</div><div class="summary-value" id="summary-p95">—</div></div>
+          <div class="summary-item"><div class="summary-label">HTTP 5xx rate</div><div class="summary-value" id="summary-errors">—</div></div>
+          <div class="summary-item"><div class="summary-label">Server CPU</div><div class="summary-value" id="summary-cpu">—</div></div>
+        </section>
+
+        <div class="section-heading">
+          <h2>Golden signals</h2>
+          <span id="window-label">Waiting for first sample</span>
+        </div>
+
+        <section class="widgets" aria-label="Golden signal widgets">
+          <article class="widget">
+            <div class="widget-head">
+              <div class="widget-title-wrap">
+                <div class="widget-icon accent-purple" aria-hidden="true">◷</div>
+                <div><h3>Latency</h3><div class="widget-subtitle">Response time distribution</div></div>
+              </div><span class="signal-tag">01 / EXPERIENCE</span>
+            </div>
+            <div class="widget-metrics">
+              <div class="metric"><div class="metric-label">p50</div><div class="metric-value accent-teal" id="latency-p50">—</div></div>
+              <div class="metric"><div class="metric-label">p95</div><div class="metric-value accent-purple" id="latency-p95">—</div></div>
+              <div class="metric"><div class="metric-label">p99</div><div class="metric-value accent-red" id="latency-p99">—</div></div>
+              <div class="metric"><div class="metric-label">Mean</div><div class="metric-value" id="latency-mean">—</div></div>
+              <div class="metric"><div class="metric-label">Maximum</div><div class="metric-value" id="latency-max">—</div></div>
+              <div class="metric"><div class="metric-label">Samples</div><div class="metric-value" id="latency-count">—</div></div>
+            </div>
+            <div class="chart-wrap"><img id="chart-latency" alt="Latency chart showing p50, p95 and p99 response times"></div>
+            <div class="widget-footer"><span>Response time · milliseconds</span><span>LOWER IS BETTER</span></div>
+          </article>
+
+          <article class="widget">
+            <div class="widget-head">
+              <div class="widget-title-wrap">
+                <div class="widget-icon accent-teal" aria-hidden="true">↗</div>
+                <div><h3>Traffic</h3><div class="widget-subtitle">Requests moving through the server</div></div>
+              </div><span class="signal-tag">02 / LOAD</span>
+            </div>
+            <div class="widget-metrics">
+              <div class="metric"><div class="metric-label">Requests / sec</div><div class="metric-value accent-teal" id="traffic-requests">—</div></div>
+              <div class="metric"><div class="metric-label">Responses / sec</div><div class="metric-value accent-purple" id="traffic-responses">—</div></div>
+              <div class="metric"><div class="metric-label">Requests in window</div><div class="metric-value" id="traffic-count">—</div></div>
+              <div class="metric"><div class="metric-label">Responses in window</div><div class="metric-value" id="traffic-response-count">—</div></div>
+            </div>
+            <div class="chart-wrap"><img id="chart-traffic" alt="Traffic chart showing request and response rates"></div>
+            <div class="widget-footer"><span>Incoming requests and completed responses</span><span>LIVE RATE</span></div>
+          </article>
+
+          <article class="widget">
+            <div class="widget-head">
+              <div class="widget-title-wrap">
+                <div class="widget-icon accent-red" aria-hidden="true">!</div>
+                <div><h3>Errors</h3><div class="widget-subtitle">Failed responses and application errors</div></div>
+              </div><span class="signal-tag">03 / RELIABILITY</span>
+            </div>
+            <div class="widget-metrics">
+              <div class="metric"><div class="metric-label">HTTP 5xx</div><div class="metric-value accent-red" id="errors-http">—</div></div>
+              <div class="metric"><div class="metric-label">Error rate</div><div class="metric-value accent-orange" id="errors-rate">—</div></div>
+              <div class="metric"><div class="metric-label">Boost error logs</div><div class="metric-value" id="errors-boost">—</div></div>
+              <div class="metric"><div class="metric-label">Malformed logs</div><div class="metric-value" id="errors-malformed">—</div></div>
+            </div>
+            <div class="chart-wrap"><img id="chart-errors" alt="Error chart showing HTTP error rate and Boost error logs"></div>
+            <div class="widget-footer"><span>HTTP 5xx rate uses completed responses</span><span>WATCH CLOSELY</span></div>
+          </article>
+
+          <article class="widget">
+            <div class="widget-head">
+              <div class="widget-title-wrap">
+                <div class="widget-icon accent-orange" aria-hidden="true">◉</div>
+                <div><h3>Saturation</h3><div class="widget-subtitle">How close resources are to their limits</div></div>
+              </div><span class="signal-tag">04 / CAPACITY</span>
+            </div>
+            <div class="widget-metrics">
+              <div class="metric"><div class="metric-label">WSL CPU</div><div class="metric-value accent-teal" id="sat-host-cpu">—</div></div>
+              <div class="metric"><div class="metric-label">Server CPU</div><div class="metric-value accent-purple" id="sat-server-cpu">—</div></div>
+              <div class="metric"><div class="metric-label">WSL memory</div><div class="metric-value accent-orange" id="sat-host-memory">—</div></div>
+              <div class="metric"><div class="metric-label">WSL RAM available</div><div class="metric-value" id="sat-host-available">—</div></div>
+              <div class="metric"><div class="metric-label">Server memory</div><div class="metric-value" id="sat-server-memory">—</div></div>
+              <div class="metric"><div class="metric-label">1m load average</div><div class="metric-value" id="sat-load">—</div></div>
+              <div class="metric"><div class="metric-label">Server RSS</div><div class="metric-value" id="sat-rss">—</div></div>
+              <div class="metric"><div class="metric-label">Server virtual memory</div><div class="metric-value" id="sat-vms">—</div></div>
+              <div class="metric"><div class="metric-label">Collector queue</div><div class="metric-value" id="sat-queue">—</div></div>
+            </div>
+            <div class="chart-wrap"><img id="chart-saturation" alt="Saturation chart showing CPU and memory utilization"></div>
+            <div class="widget-footer"><span>WSL-wide and server-process utilization</span><span>CAPACITY</span></div>
+          </article>
+        </section>
+
+        <div class="section-heading">
+          <h2>Recent server events</h2>
+          <span>Latest log messages received</span>
+        </div>
+        <section class="activity" aria-label="Recent server events">
+          <div class="activity-head"><h2>Event stream</h2><span id="event-count">0 events</span></div>
+          <div id="events"><div class="empty-state">Server log events will appear here when the collector connects.</div></div>
+        </section>
+      </main>
+      <footer>In-memory dashboard · data clears when the receiver restarts</footer>
+    </div>
+
+    <script>
+      const byId = (id) => document.getElementById(id);
+      const formatNumber = (value, digits = 1) =>
+        typeof value === "number" && Number.isFinite(value)
+          ? value.toLocaleString(undefined, { maximumFractionDigits: digits })
+          : "—";
+      const set = (id, value) => { byId(id).textContent = value; };
+      const withUnit = (value, unit, digits = 1) => {
+        const formatted = formatNumber(value, digits);
+        return formatted === "—" ? formatted : `${formatted}${unit}`;
+      };
+      const formatBytes = (value) => {
+        if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+        const units = ["B", "KB", "MB", "GB", "TB"];
+        let size = value;
+        let unit = 0;
+        while (size >= 1024 && unit < units.length - 1) {
+          size /= 1024;
+          unit += 1;
+        }
+        return `${formatNumber(size, 1)} ${units[unit]}`;
+      };
+      const shortTime = (value) => {
+        if (!value) return "—";
+        const date = new Date(value);
+        return Number.isNaN(date.getTime())
+          ? value
+          : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      };
+
+      function renderEvents(logs) {
+        const container = byId("events");
+        container.replaceChildren();
+        byId("event-count").textContent = `${logs.length} event${logs.length === 1 ? "" : "s"}`;
+        if (!logs.length) {
+          const empty = document.createElement("div");
+          empty.className = "empty-state";
+          empty.textContent = "Server log events will appear here when the collector connects.";
+          container.append(empty);
+          return;
+        }
+
+        for (const log of logs.slice(0, 8)) {
+          const record = log.record && typeof log.record === "object" ? log.record : {};
+          const data = record.data && typeof record.data === "object" ? record.data : {};
+          const row = document.createElement("div");
+          row.className = "event-row";
+          const time = document.createElement("span");
+          time.className = "event-time";
+          time.textContent = shortTime(record.timestamp || log.observed_at);
+          const name = document.createElement("span");
+          name.className = "event-name";
+          name.textContent = record.message || log.raw || log.parse_error || "Server log";
+          const meta = document.createElement("span");
+          meta.className = "event-meta";
+          if (data.code !== undefined) meta.textContent = `HTTP ${data.code}`;
+          else if (data.URI) meta.textContent = String(data.URI);
+          else if (log.parse_error) meta.textContent = "INVALID JSON";
+          row.append(time, name, meta);
+          container.append(row);
+        }
+      }
+
+      function updateDashboard(data) {
+        const golden = data.latest.golden_signals;
+        const latency = golden?.latency || {};
+        const traffic = golden?.traffic || {};
+        const errors = golden?.errors || {};
+        const saturation = golden?.saturation || {};
+        const resource = data.latest.resource_sample || {};
+        const host = resource.host || {};
+        const process = resource.server_process || {};
+        const loadAverage = host.load_average || {};
+
+        set("connection-text", data.status === "connected" ? "COLLECTOR CONNECTED" : "WAITING FOR COLLECTOR");
+        byId("connection").className = `connection ${data.status === "connected" ? "online" : "waiting"}`;
+        set("updated-at", data.last_received_at ? shortTime(data.last_received_at) : "Waiting for telemetry");
+        set("window-label", golden
+          ? `Latest window · ${formatNumber(golden.window_seconds, 2)} seconds`
+          : "Waiting for first sample");
+
+        set("summary-rps", withUnit(traffic.requests_per_second, " req/s", 2));
+        set("summary-p95", withUnit(latency.p95_ms, " ms", 2));
+        set("summary-errors", withUnit(errors.http_error_rate_percent, "%", 2));
+        set("summary-cpu", withUnit(saturation.server_cpu_percent, "%", 1));
+
+        set("latency-p50", withUnit(latency.p50_ms, " ms", 2));
+        set("latency-p95", withUnit(latency.p95_ms, " ms", 2));
+        set("latency-p99", withUnit(latency.p99_ms, " ms", 2));
+        set("latency-mean", withUnit(latency.mean_ms, " ms", 2));
+        set("latency-max", withUnit(latency.max_ms, " ms", 2));
+        set("latency-count", formatNumber(latency.sample_count, 0));
+        set("traffic-requests", withUnit(traffic.requests_per_second, " /s", 2));
+        set("traffic-responses", withUnit(traffic.responses_per_second, " /s", 2));
+        set("traffic-count", formatNumber(traffic.requests_received, 0));
+        set("traffic-response-count", formatNumber(traffic.responses_sent, 0));
+        set("errors-http", formatNumber(errors.http_5xx, 0));
+        set("errors-rate", withUnit(errors.http_error_rate_percent, "%", 2));
+        set("errors-boost", formatNumber(errors.boost_error_log_events, 0));
+        set("errors-malformed", formatNumber(errors.malformed_log_lines, 0));
+        set("sat-host-cpu", withUnit(saturation.host_cpu_percent, "%", 1));
+        set("sat-server-cpu", withUnit(saturation.server_cpu_percent, "%", 1));
+        set("sat-host-memory", withUnit(saturation.host_memory_used_percent, "%", 1));
+        set("sat-host-available", formatBytes(host.memory_bytes?.available));
+        set("sat-server-memory", withUnit(saturation.server_memory_percent, "%", 1));
+        set("sat-load", formatNumber(loadAverage.one_minute, 2));
+        set("sat-rss", formatBytes(process.rss_bytes));
+        set("sat-vms", formatBytes(process.virtual_memory_bytes));
+        set(
+          "sat-queue",
+          `${formatNumber(saturation.collector_queue_depth, 0)} / ${formatNumber(saturation.collector_queue_capacity, 0)}`
+        );
+
+        renderEvents(data.recent_logs || []);
+        const history = data.history || [];
+        const chartVersion = history.length
+          ? `${history.length}-${history[history.length - 1].observed_at}`
+          : "empty";
+        for (const signal of ["latency", "traffic", "errors", "saturation"]) {
+          const image = byId(`chart-${signal}`);
+          const source = `/api/charts/${signal}.png?v=${encodeURIComponent(chartVersion)}`;
+          if (image.dataset.source !== source) {
+            image.dataset.source = source;
+            image.src = source;
+          }
+        }
+        byId("error-banner").style.display = "none";
+      }
+
+      async function refresh() {
+        try {
+          const response = await fetch("/api/dashboard", { cache: "no-store" });
+          if (!response.ok) throw new Error(`Dashboard API returned ${response.status}`);
+          updateDashboard(await response.json());
+        } catch (error) {
+          byId("error-banner").textContent = `Dashboard connection problem: ${error.message}`;
+          byId("error-banner").style.display = "block";
+        }
+      }
+
+      refresh();
+      window.setInterval(refresh, 1500);
+    </script>
+  </body>
+</html>

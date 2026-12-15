@@ -1,10 +1,8 @@
 # Server observability collector
 
-The collector reads the C++ server's JSON Lines log stream from standard input,
-samples WSL-wide and server-process resources, and forwards both message types to
-the dashboard's WebSocket ingestion endpoint. The default endpoint is
-`ws://127.0.0.1:8000/ws/ingest`; the FastAPI receiver will be added as the next
-project component.
+The Python utility collects Boost.Log JSON Lines and WSL/server resource samples,
+then displays the four golden signals in a live FastAPI dashboard. The receiver
+keeps telemetry in bounded in-memory buffers only; restarting it clears the data.
 
 ## Install
 
@@ -14,22 +12,38 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 ```
 
-## Run
+## Start the dashboard
 
-Use the launcher to start the server, capture its PID, and send its stdout
-through a FIFO to the collector. The server must write Boost.Log JSON Lines to
-stdout. Replace the executable and arguments with your build's actual paths.
+Start the receiver from the project directory:
+
+```bash
+.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
+```
+
+Open `http://localhost:8000` in a browser. The four named widgets show **Latency,
+Traffic, Errors, and Saturation**, each with current window values and its own
+Matplotlib chart. The page polls the in-memory dashboard API every 1.5 seconds.
+The ingestion WebSocket is `ws://127.0.0.1:8000/ws/ingest`.
+Run a single Uvicorn worker: each worker has independent in-memory telemetry.
+
+The receiver has no authentication and is intended for local development.
+Keep it bound to loopback; do not expose it directly to an untrusted network.
+
+## Run the monitored game server
+
+In another terminal, launch the server through the FIFO-based wrapper. The
+server must write Boost.Log JSON Lines to stdout. Provide the server executable
+and its normal arguments:
 
 ```bash
 PYTHON_BIN=.venv/bin/python \
     ./run_monitored_server.sh /path/to/game_server /path/to/config.json /path/to/static
 ```
 
-The server process is started before the collector, but opening the FIFO for
-writing blocks until the collector is ready, so initial log lines are not lost.
-The launcher terminates the server when the collector exits or receives
-SIGINT/SIGTERM. Configure a different WebSocket address or sampling interval
-with environment variables:
+The launcher starts the server first, obtains its PID, and connects its stdout to
+the collector through a FIFO. Opening the FIFO blocks until the collector is
+ready, so startup logs are preserved. `Ctrl+C` stops both collector and server.
+Override the WebSocket endpoint or resource sampling interval if needed:
 
 ```bash
 PYTHON_BIN=.venv/bin/python \
@@ -38,11 +52,11 @@ COLLECTOR_SAMPLE_INTERVAL=5 \
     ./run_monitored_server.sh /path/to/game_server /path/to/config.json /path/to/static
 ```
 
-Run the collector tests with:
+The dashboard also exposes `GET /api/health`, `GET /api/dashboard`, and
+`GET /api/charts/{latency|traffic|errors|saturation}.png`. Swagger documentation
+is available at `/docs`.
 
-```bash
-.venv/bin/python -m unittest discover -s tests -t . -v
-```
+## Metrics
 
 The collector sends one JSON object per WebSocket message. Every message has
 `schema_version`, `type`, and `observed_at` fields. `server_log` messages contain
@@ -79,3 +93,9 @@ Rates and percentiles are `null` when their denominator or sample set is empty.
 The current C++ JSON formatter does not include Boost severity as a JSON field;
 the collector therefore counts records whose message is `error`, as currently
 emitted by `LogNetworkError`.
+
+## Tests
+
+```bash
+.venv/bin/python -m unittest discover -s tests -t . -v
+```
