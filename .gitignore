@@ -5,4 +5,4 @@ __pycache__/
 server.jsonl
 *.png
 game_state.json
-database_url.txt
+database_url*.txt

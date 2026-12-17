@@ -42,7 +42,7 @@ if not all(
 ):
     raise ValueError("snapshot and retention intervals must be greater than zero")
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error")
 database: Database | None = None
 last_snapshot_at: datetime | None = None
 

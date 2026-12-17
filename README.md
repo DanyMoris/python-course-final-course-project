@@ -1,100 +1,177 @@
-# Server observability collector
+# Мониторинг игрового C++-сервера
 
-This Python utility collects Boost.Log JSON Lines and WSL/server resource
-samples, computes latency, traffic, errors, and saturation metrics, and displays
-them in a FastAPI dashboard with Matplotlib charts. PostgreSQL stores periodic
-snapshots and individual server log records.
+Репозиторий содержит исходный код игрового сервера на C++ и Python-утилиту
+мониторинга. Docker-образ собирает C++-сервер через Conan и CMake, устанавливает
+Python-зависимости и запускает `monitoring_server.sh`. Скрипт запускает сервер,
+сборщик логов и FastAPI-панель в одном контейнере.
 
-## Install
+## Требования
 
-```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-```
+- Docker Engine или Docker Desktop с поддержкой сборки образов.
+- Запущенный PostgreSQL, доступный из контейнера. Приложение создаёт таблицы в
+  уже существующей базе, но не устанавливает и не создаёт сам сервер PostgreSQL
+  или базу данных.
+- Для сборки вне Docker на WSL/Linux: Python 3, pip, CMake и C++ toolchain.
 
-## Configure PostgreSQL
+## Настройка подключения к PostgreSQL
 
-The database must already exist. Copy the example URL file and add the
-credentials for your local PostgreSQL instance:
-
-```bash
-cp database_url.txt.example database_url.txt
-```
-
-Edit `database_url.txt` to contain a single SQLAlchemy PostgreSQL URL, for
-example:
-
-```text
-postgresql+psycopg://postgres:URL_ENCODED_PASSWORD@127.0.0.1:5433/server_observatory
-```
-
-URL-encode special characters in the password. `database_url.txt` is ignored
-by Git and should never be committed. If the file is absent, the app falls back
-to `DATABASE_URL` or the supported `DB_*`, `PG*`, and `POSTGRES_*` environment
-variables.
-
-The receiver creates missing tables and indexes in the selected database's
-`public` schema during startup. The database itself must exist. `GET
-/api/health` reports the connection target and row counts; the startup log
-reports the target and created table names without printing the password.
-
-`server_logs` stores every incoming `server_log` message, including indexed
-timestamp, severity, event, URI, status, and response-time fields, as well as
-the complete parsed JSON record (or raw malformed line). `server_snapshots`
-stores all four signal sections and the latest resource sample no more
-frequently than every 60 seconds by default. Retention runs at startup and
-every six hours, removing snapshots older than 30 days and logs older than
-7 days. The retention periods can be set with `SNAPSHOT_RETENTION_DAYS` and
-`LOG_RETENTION_DAYS`; the snapshot interval can be set with
-`SNAPSHOT_INTERVAL_SECONDS`.
-
-## Start the dashboard and collector
-
-Start the FastAPI receiver in one terminal:
+Создайте локальный файл URL для контейнера:
 
 ```bash
-.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
+cp database_url.container.txt.example database_url.container.txt
 ```
 
-Then launch the game server through the FIFO wrapper in another terminal. It
-starts the server, obtains its PID, and forwards stdout to the collector:
+Укажите пароль существующего пользователя PostgreSQL вместо
+`URL_ENCODED_PASSWORD`. В URL для контейнера используйте
+`host.docker.internal`, а не `127.0.0.1`: внутри контейнера `127.0.0.1`
+указывает на сам контейнер. Если пароль содержит `@`, `/`, `:`, `#` или другие
+зарезервированные символы URL, закодируйте их в percent-encoding.
+
+Файл `database_url.container.txt` добавлен в `.gitignore` и будет подключён в
+контейнер только для чтения. Не коммитьте его и не помещайте пароль в Dockerfile.
+База данных `server_observatory` должна быть заранее создана. Пользователю
+PostgreSQL нужны права на создание таблиц и индексов в схеме `public`.
+
+Для подключения к PostgreSQL на хосте Docker ниже добавляется сопоставление
+`host.docker.internal` с адресом хоста. PostgreSQL должен принимать соединения
+с Docker-сети: настройте `listen_addresses`, правило `pg_hba.conf` только для
+нужной Docker-подсети и firewall. Не открывайте PostgreSQL всему интернету.
+Для Docker Desktop на WSL2 используйте адрес `host.docker.internal`, который
+предоставляет Docker Desktop.
+
+## Сборка и запуск контейнера
+
+Выполняйте команды из корня репозитория, где находится этот `Dockerfile`:
 
 ```bash
-PYTHON_BIN=.venv/bin/python \
-    ./run_monitored_server.sh /path/to/game_server [server arguments...]
+docker build -t cpp-server-monitor:latest .
+docker run --name cpp-server-monitor \
+  --add-host=host.docker.internal:host-gateway \
+  --publish 8000:8000 \
+  --publish 8080:8080 \
+  --mount "type=bind,src=$(pwd)/database_url.container.txt,dst=/run/secrets/database_url.txt,readonly" \
+  --mount source=game-server-state,target=/var/lib/game_server \
+  cpp-server-monitor:latest
 ```
 
-The server should emit Boost.Log JSON Lines to stdout. The collector connects to
-`ws://127.0.0.1:8000/ws/ingest` by default. Set
-`COLLECTOR_WEBSOCKET_URL` or `COLLECTOR_SAMPLE_INTERVAL` to override its URL or
-resource-sampling interval. Press `Ctrl+C` to stop the server and collector;
-stop Uvicorn separately.
+Откройте `http://localhost:8000` для панели мониторинга и
+`http://localhost:8080` для игрового сервера. Для остановки нажмите `Ctrl+C`;
+перезапуск именованного контейнера выполняется командой
+`docker start -a cpp-server-monitor`. Игровое состояние сохраняется в Docker
+volume `game-server-state`. Чтобы удалить контейнер, остановите его и выполните
+`docker rm cpp-server-monitor`; volume можно оставить, чтобы сохранить состояние.
 
-Open `http://127.0.0.1:8000` for the four named widgets: **Latency, Traffic,
-Errors, and Saturation**. Each includes current values and a Matplotlib chart.
-The dashboard also exposes `GET /api/dashboard`, `GET /api/health`, and
-`GET /api/charts/{latency|traffic|errors|saturation}.png`; Swagger is at
-`/docs`. Use one Uvicorn worker. This development service has no authentication
-and should remain bound to loopback.
+В образ включаются необходимые C++-файлы из `cpp/` (CMakeLists, conanfile,
+исходники, конфигурация и игровые статические файлы). На этапе `build`
+устанавливается Conan, загружается Boost и компилируется сервер. В финальном
+образе остаются собранный сервер, Python-приложение и системные утилиты,
+которые нужны сборщику ресурсов. Точка входа читает URL-файл с правами root,
+передаёт его приложению и немедленно понижает привилегии до непривилегированного
+пользователя `monitor`; сам монитор и сервер работают не от root. Это позволяет
+монтировать локальный URL-файл с правами `0600`.
 
-## Telemetry
+Во время старта приложение подключается к PostgreSQL и создаёт отсутствующие
+таблицы `server_logs`, `server_snapshots` и необходимые индексы. В логах
+контейнера появится строка `PostgreSQL ready` с выбранной базой и таблицами.
+Проверить подключение и число строк можно так:
 
-Each WebSocket message is a JSON object with `schema_version`, `type`, and
-`observed_at`. Message types are `server_log`, `resource_sample`, and
-`golden_signals`. Log records provide request/response counts, HTTP 5xx rates,
-Boost error counts, and response latency percentiles. Resource samples include
-WSL host CPU/memory and server-process CPU/memory.
+```bash
+curl http://localhost:8000/api/health
+docker logs cpp-server-monitor
+```
 
-The collector uses a bounded queue and retries WebSocket connection failures
-with exponential backoff. Resource and golden-signal values remain live in
-memory between snapshot writes; database history persists across restarts.
+`server_logs` получает отдельную запись на каждое сообщение лога; снимок
+метрик записывается примерно раз в минуту. По умолчанию старые логи удаляются
+через 7 дней, снимки — через 30 дней.
 
-## Tests
+Если контейнер завершается при старте, сначала проверьте доступность PostgreSQL,
+адрес и пароль в URL, существование базы и права пользователя. В URL должен быть
+порт хоста PostgreSQL (`5433` в примере); порт внутри контейнера не подменяется.
+На Linux, если `host-gateway` не поддерживается используемой версией Docker,
+обновите Docker Engine или настройте адрес шлюза Docker-сети явно.
+
+## Примеры запросов к игровому API
+
+Все примеры ниже выполняются на машине, где запущен контейнер. После успешного
+запроса входа сервер возвращает токен игрока. Скопируйте его в переменную
+`PLAYER_TOKEN` в текущем терминале; используйте именно токен, полученный в вашем
+запуске сервера. Не сохраняйте реальные токены в README или Git.
+
+Создать игрока и получить токен:
+
+```bash
+curl -i -X POST http://localhost:8080/api/v1/game/join \
+  -H "Content-Type: application/json" \
+  -d '{"userName": "Daniel", "mapId": "map1"}'
+
+read -r -p "Токен игрока из ответа сервера: " PLAYER_TOKEN
+```
+
+Получить список игроков:
+
+```bash
+curl -i http://localhost:8080/api/v1/game/players \
+  --oauth2-bearer "$PLAYER_TOKEN"
+```
+
+Получить состояние игрока:
+
+```bash
+curl -i http://localhost:8080/api/v1/game/state \
+  --oauth2-bearer "$PLAYER_TOKEN"
+```
+
+Отправить действие перемещения (`L`, `R`, `U` или `D`):
+
+```bash
+curl -i -X POST http://localhost:8080/api/v1/game/player/action \
+  -H "Content-Type: application/json" \
+  --oauth2-bearer "$PLAYER_TOKEN" \
+  -d '{"move": "R"}'
+```
+
+## Установка Conan и сборка вне Docker (WSL/Linux)
+
+`conanfile.txt` — это манифест зависимостей, его не устанавливают отдельно.
+Сначала установите инструменты сборки и создайте отдельное Python-окружение
+для Conan:
+
+```bash
+sudo apt update
+sudo apt install -y build-essential cmake python3 python3-pip python3-venv
+python3 -m venv .venv-conan
+source .venv-conan/bin/activate
+python -m pip install --upgrade pip
+python -m pip install 'conan>=2,<3'
+conan profile detect --force
+```
+
+Затем из корня репозитория (каталог с папкой `cpp/`) установите Boost,
+сгенерируйте файлы Conan и соберите сервер:
+
+```bash
+mkdir -p build
+cd build
+conan install ../cpp --output-folder=. --build=missing -s build_type=Release
+cmake -S ../cpp -B . \
+  -DCMAKE_TOOLCHAIN_FILE=conan_toolchain.cmake \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build . --parallel
+```
+
+Чтобы установить и запустить Python-часть вне контейнера, создайте окружение
+`.venv` в корне репозитория, установите зависимости из `requirements.txt`,
+настройте `database_url.txt` и запускайте сервер с подходящими путями к
+собранному C++-бинарному файлу, `cpp/data/config.json` и `cpp/static`.
+
+## Проверки и API
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -t . -v
 ```
 
-Database persistence and retention tests use in-memory SQLite and do not
-require PostgreSQL. Integration with PostgreSQL can be checked at
-`http://127.0.0.1:8000/api/health`.
+Тесты БД используют SQLite в памяти и не требуют PostgreSQL. Панель содержит
+виджеты **Latency**, **Traffic**, **Errors** и **Saturation**, использует
+Matplotlib для графиков. API: `/api/health`, `/api/dashboard`,
+`/api/charts/{latency|traffic|errors|saturation}.png`; Swagger доступен по
+`/docs`.

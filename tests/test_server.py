@@ -1,13 +1,12 @@
 import asyncio
 from datetime import datetime, timezone
 import json
-import os
-import tempfile
 import unittest
 from unittest.mock import patch
 
 from fastapi import WebSocketDisconnect
 
+from database import Database
 import server
 from server import MAX_HISTORY, DashboardStore, render_chart
 
@@ -141,21 +140,19 @@ class DashboardPersistenceTests(unittest.IsolatedAsyncioTestCase):
             },
         ]
 
-        with tempfile.TemporaryDirectory() as directory:
-            database_path = os.path.join(directory, "telemetry.sqlite")
-            with patch.dict(
-                os.environ,
-                {"DATABASE_URL": f"sqlite+pysqlite:///{database_path}"},
-            ):
-                async with server.lifespan(server.app):
-                    websocket = FakeWebSocket(
-                        [json.dumps(message) for message in messages]
-                    )
-                    await server.ingest(websocket)
-                    health = await server.health()
-                    persisted = await asyncio.to_thread(
-                        server._database().dashboard_data, 10, 10
-                    )
+        database = Database("sqlite+pysqlite:///:memory:")
+        with patch.object(
+            server.Database, "from_config_file", return_value=database
+        ):
+            async with server.lifespan(server.app):
+                websocket = FakeWebSocket(
+                    [json.dumps(message) for message in messages]
+                )
+                await server.ingest(websocket)
+                health = await server.health()
+                persisted = await asyncio.to_thread(
+                    server._database().dashboard_data, 10, 10
+                )
 
         self.assertEqual(len(persisted["history"]), 1)
         self.assertEqual(health["status"], "ok")
