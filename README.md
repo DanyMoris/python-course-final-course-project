@@ -39,6 +39,110 @@ PostgreSQL нужны права на создание таблиц и инде�
 Для Docker Desktop на WSL2 используйте адрес `host.docker.internal`, который
 предоставляет Docker Desktop.
 
+### Настройка PostgreSQL на WSL/Linux для подключения из Docker
+
+Если контейнер сообщает `Connection refused`, проверьте, что PostgreSQL
+запущен и слушает интерфейс Docker-шлюза, а не только `127.0.0.1`. Следующие
+команды приведены для Docker Engine в WSL/Linux и порта PostgreSQL `5433`.
+Выполняйте команды на хосте, не внутри контейнера. Сначала узнайте адрес
+шлюза и подсеть Docker:
+
+```bash
+docker network inspect bridge \
+  --format 'Docker gateway={{(index .IPAM.Config 0).Gateway}} subnet={{(index .IPAM.Config 0).Subnet}}'
+```
+
+Например, результат может быть `gateway=172.17.0.1 subnet=172.17.0.0/16`.
+Подставляйте в дальнейшие команды значения, полученные на своей машине.
+Узнайте текущие настройки и расположение конфигурационных файлов PostgreSQL:
+
+```bash
+sudo -u postgres psql -p 5433 -d postgres -c \
+  "SHOW config_file; SHOW hba_file; SHOW listen_addresses; SHOW port;"
+```
+
+Добавьте адрес Docker-шлюза к адресам прослушивания. Например, для шлюза
+`172.17.0.1`:
+
+```bash
+sudo -u postgres psql -p 5433 -d postgres -c \
+  "ALTER SYSTEM SET listen_addresses = 'localhost,172.17.0.1';"
+```
+
+Откройте файл `pg_hba.conf`, путь к которому показала команда `SHOW hba_file`
+(типичный путь в Ubuntu — `/etc/postgresql/<версия>/main/pg_hba.conf`):
+
+```bash
+sudo nano /etc/postgresql/<версия>/main/pg_hba.conf
+```
+
+Добавьте правило для нужной базы, пользователя и Docker-подсети. Например,
+для базы `server_observatory`, пользователя `postgres` и подсети
+`172.17.0.0/16`:
+
+```text
+host    server_observatory    postgres    172.17.0.0/16    scram-sha-256
+```
+
+Разместите правило выше более общих правил, которые могут совпасть с этим
+подключением. Если существующие правила хоста используют `md5`, укажите здесь
+`md5`; метод должен соответствовать настройке пароля пользователя. Сохраните
+файл и выйдите из редактора. Правило разрешает только указанную подсеть; не
+заменяйте адрес подсети на `0.0.0.0/0`.
+
+Изменение `listen_addresses` требует перезапуска PostgreSQL. В Ubuntu/WSL с
+работающим systemd выполните:
+
+```bash
+sudo systemctl restart postgresql
+```
+
+Если systemd недоступен, найдите версию и имя кластера, затем перезапустите
+его напрямую:
+
+```bash
+pg_lsclusters
+sudo pg_ctlcluster <версия> <имя-кластера> restart
+```
+
+Например, для кластера версии `16` с именем `main` команда будет
+`sudo pg_ctlcluster 16 main restart`. Убедитесь, что PostgreSQL слушает
+локальный адрес и адрес шлюза на порту `5433`:
+
+```bash
+sudo ss -ltnp | grep ':5433'
+```
+
+После этого URL контейнера должен указывать на `host.docker.internal:5433`, а
+запуск контейнера — включать параметр
+`--add-host=host.docker.internal:host-gateway`, как в примере ниже.
+
+### Просмотр содержимого таблиц
+
+Подключитесь к базе с хоста (команда запросит пароль пользователя PostgreSQL):
+
+```bash
+psql -h 127.0.0.1 -p 5433 -U postgres -d server_observatory
+```
+
+В интерактивной оболочке `psql` выполните запросы, чтобы увидеть до 50 самых
+новых записей логов и снимков метрик:
+
+```sql
+SELECT * FROM public.server_logs ORDER BY observed_at DESC LIMIT 50;
+SELECT * FROM public.server_snapshots ORDER BY captured_at DESC LIMIT 50;
+```
+
+Чтобы посмотреть структуру столбцов, типы данных, индексы и другие свойства
+таблиц, используйте команды `psql`:
+
+```text
+\d+ public.server_logs
+\d+ public.server_snapshots
+```
+
+Команда `\q` завершает сеанс `psql`.
+
 ## Сборка и запуск контейнера
 
 Выполняйте команды из корня репозитория, где находится этот `Dockerfile`:
