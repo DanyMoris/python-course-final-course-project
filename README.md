@@ -104,7 +104,8 @@ curl -i -X POST http://localhost:8080/api/v1/game/join \
   -H "Content-Type: application/json" \
   -d '{"userName": "Daniel", "mapId": "map1"}'
 
-read -r -p "Токен игрока из ответа сервера: " PLAYER_TOKEN
+read -r -s -p "Токен игрока из ответа сервера: " PLAYER_TOKEN
+printf '\n'
 ```
 
 Получить список игроков:
